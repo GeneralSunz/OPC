@@ -1,0 +1,20 @@
+_extends: base.yaml
+project:
+  name: "OPC青年科创创业社区 - 关键企业压力测试"
+
+key_enterprises:
+  - name: "重点企业A（一般压力）"
+    enter_year: 5
+    probability: 0.80
+    sector: "AI"
+    employee_triangular: [80, 120, 200]
+  - name: "重点企业B（极端压力）"
+    enter_year: 5
+    probability: 0.60
+    sector: "AI"
+    employee_triangular: [150, 200, 300]
+  - name: "重点企业C（提前入驻）"
+    enter_year: 3
+    probability: 0.50
+    sector: "AI"
+    employee_triangular: [100, 150, 250]

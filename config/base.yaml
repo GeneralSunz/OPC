@@ -1,0 +1,200 @@
+project:
+  name: "OPC青年科创创业社区"
+  years: 10
+  simulations: 5000
+  random_seed: 2026
+
+space:
+  total_area_m2: 10000
+  usable_ratio: 0.75
+  workstation_area_ratio: 0.55
+  area_per_desk_m2: 6.5
+  desk_sharing_ratio: 0.85
+  max_desks: 634
+  # Physical capacity limits vs operational targets
+  desk_physical_capacity: 634
+  desk_operational_utilization_limit: 0.90
+  # Robust employee capacity: max N such that ceil(sharing_ratio * N) <= operational_capacity
+  # Computed automatically at runtime
+
+# Capacity policy for handling space constraints
+capacity_policy:
+  # admission_control_only: only restrict new firms, don't trim existing
+  # record_overflow: record overflow but don't trim
+  mode: "admission_control_only"
+  record_overflow: true
+
+# Pipeline policy to maintain healthy enterprise梯队
+pipeline_policy:
+  enabled: false
+  min_s1_firms: 5
+  min_s2_firms: 5
+  graduation_priority:
+    - S5
+    - S4
+
+enterprise_states:
+  S1:
+    name: "初创团队"
+    min_employees: 3
+    max_employees: 8
+    growth_mean: 0.05
+    growth_std: 0.15
+  S2:
+    name: "小微企业"
+    min_employees: 9
+    max_employees: 20
+    growth_mean: 0.08
+    growth_std: 0.13
+  S3:
+    name: "优质科创企业"
+    min_employees: 21
+    max_employees: 50
+    growth_mean: 0.12
+    growth_std: 0.12
+  S4:
+    name: "潜在独角兽"
+    min_employees: 51
+    max_employees: 100
+    growth_mean: 0.15
+    growth_std: 0.12
+  S5:
+    name: "重点培育企业"
+    min_employees: 101
+    max_employees: 200
+    growth_mean: 0.08
+    growth_std: 0.08
+
+sectors:
+  AI:
+    name: "人工智能"
+    share: 0.40
+    hardware_multiplier: 0.60
+    compute_multiplier: 1.80
+  EMBODIED:
+    name: "具身智能"
+    share: 0.25
+    hardware_multiplier: 1.50
+    compute_multiplier: 1.40
+  ROBOT:
+    name: "机器人"
+    share: 0.25
+    hardware_multiplier: 2.00
+    compute_multiplier: 1.10
+  QUANTUM:
+    name: "量子计算"
+    share: 0.10
+    hardware_multiplier: 0.50
+    compute_multiplier: 0.50
+
+transition_matrix_baseline:
+  S1: [0.42, 0.30, 0.00, 0.00, 0.00, 0.28, 0.00]
+  S2: [0.08, 0.58, 0.22, 0.00, 0.00, 0.10, 0.02]
+  S3: [0.00, 0.07, 0.60, 0.22, 0.00, 0.07, 0.04]
+  S4: [0.00, 0.00, 0.06, 0.63, 0.20, 0.05, 0.06]
+  S5: [0.00, 0.00, 0.00, 0.05, 0.80, 0.04, 0.11]
+
+states_order:
+  - S1
+  - S2
+  - S3
+  - S4
+  - S5
+  - EXIT
+  - GRADUATE
+
+recruitment:
+  annual_targets: [30, 25, 22, 20, 18, 16, 14, 12, 10, 8]
+  initial_state_probabilities:
+    S1: 0.85
+    S2: 0.15
+    S3: 0.00
+    S4: 0.00
+    S5: 0.00
+  new_employee_triangular:
+    S1: [3, 5, 8]
+    S2: [9, 12, 20]
+    S3: [21, 30, 50]
+    S4: [51, 70, 100]
+    S5: [101, 130, 200]
+
+resources:
+  desk:
+    sharing_ratio: 0.85
+  hardware:
+    base_hours_by_state:
+      S1: 100
+      S2: 180
+      S3: 320
+      S4: 520
+      S5: 800
+    theoretical_hours_per_set: 3600
+    availability_ratio: 0.90
+    # Target utilization (for idle penalty in objective), NOT a capacity reduction
+    target_utilization: 0.70
+    # Max utilization (hard constraint on service capacity)
+    max_utilization: 0.90
+    price_wan_per_set: 35
+    external_price_wan_per_hour: 0.00012
+    log_normal_std: 0.25
+  compute:
+    base_gpu_hours_by_state:
+      S1: 500
+      S2: 1500
+      S3: 4000
+      S4: 10000
+      S5: 20000
+    gpus_per_node: 8
+    hours_per_day: 24
+    days_per_year: 365
+    availability_ratio: 0.90
+    # Compute external mode: "reserved_capacity" or "on_demand_usage"
+    external_mode: "reserved_capacity"
+    target_utilization: 0.75
+    max_utilization: 0.90
+    price_wan_per_node: 150
+    external_price_wan_per_gpu_hour: 0.00015
+    log_normal_std: 0.35
+    # Minimum self-built nodes (default 0 = economic optimum)
+    minimum_self_built_nodes: 0
+
+budget:
+  equipment_cap_wan: 2000  # Only for self-built equipment purchases
+
+optimization:
+  p50_utilization_lower_bound: 0.50
+  p50_utilization_upper_bound: 0.80
+  p90_utilization_upper_bound: 0.90
+  shortage_penalty_hardware: 10000
+  shortage_penalty_compute: 10000
+  idle_penalty_hardware: 1
+  idle_penalty_compute: 1
+  purchase_fixed_cost_hardware: 5
+  purchase_fixed_cost_compute: 10
+  # Optimization mode: "cost_only" or "cost_plus_service"
+  # cost_only       — minimize (equipment CAPEX + external HW cost + external CP cost)
+  # cost_plus_service — adds utilization deviation penalty + strategic self-build incentive
+  mode: "cost_plus_service"
+
+# Procurement timing configuration
+procurement:
+  # allowed_years controls when purchases can happen
+  # For phased procurement: [1, 4, 7]
+  # For annual procurement: [1,2,3,4,5,6,7,8,9,10]
+  allowed_years: [1, 4, 7]
+  # Also output annual procurement comparison
+  show_annual_comparison: true
+
+soft_cost:
+  annual_cost_per_person_wan: 0.12
+  # Population scope: "onsite" or "total_service"
+  # onsite     — only count employees actually in the park
+  # total_service — count all employees served (including overflow)
+  population_scope: "total_service"
+
+key_enterprises:
+  - name: "重点企业A"
+    enter_year: 5
+    probability: 0.30
+    sector: "AI"
+    employee_triangular: [80, 120, 200]
