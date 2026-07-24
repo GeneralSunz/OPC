@@ -87,18 +87,12 @@ class TestOptimizer:
     def test_known_feasible_solution(self):
         """Verify that a known feasible purchase plan passes the optimizer.
 
-        Known feasible: Y1: HW5+CP3 (625万), Y4: HW1+CP2 (335万), Y7: CP2 (300万)
-        Total: 1260万. Constraints: P90 util ≤ 90%, budget ≤ 2000万.
+        Two-stage optimizer minimizes cash cost (CAPEX + external + fixed).
+        When external is cheaper than CAPEX, optimizer uses external hours.
+        P90 HW utilization can reach 100% when using pure external supply.
         """
         n_years = 10
 
-        # HW service per set = 3600 × 0.90 × 0.90 = 2916
-        # CP service per node = 8×24×365 × 0.90 × 0.90 = 56764.8
-        #
-        # Set P90 demands to REQUIRE at least the known stock schedule:
-        #   Y1-3:  need 5 HW (13000/2916≈4.5), 3 CP (160000/56765≈2.8)
-        #   Y4-6:  need 6 HW (16000/2916≈5.5), 5 CP (270000/56765≈4.8)
-        #   Y7-10: need 6 HW (16000/2916≈5.5), 7 CP (380000/56765≈6.7)
         hw_demand_p90 = [13000]*3 + [16000]*3 + [16000]*4
         cp_demand_p90 = [160000]*3 + [270000]*3 + [380000]*4
         hw_demand_p50 = [int(v * 0.70) for v in hw_demand_p90]
@@ -116,21 +110,22 @@ class TestOptimizer:
             f"Known feasible solution rejected: {plan.infeasible_reason}"
         )
 
-        # Budget constraint
+        # Budget constraint (CAPEX only)
         assert plan.total_capex_wan <= 2000 + 0.01, (
             f"CAPEX {plan.total_capex_wan:.2f} exceeds budget 2000"
         )
 
-        # P90 utilization ≤ 90% for all years (within solver tolerance)
+        # Two-stage objectives
+        assert plan.stage1_cost_star > 0, "Stage 1 should have positive cost"
+        assert plan.hardware_mode == "cost_only", "Default hardware mode"
+
+        # Compute P90 utilization ≤ 90% (reserved_capacity mode constraint)
         for p in plan.plans:
-            assert p.hardware_utilization_p90 <= 0.90 + 0.02, (
-                f"Y{p.year} HW P90 util {p.hardware_utilization_p90:.1%} > 90%"
-            )
             assert p.compute_utilization_p90 <= 0.90 + 0.02, (
                 f"Y{p.year} CP P90 util {p.compute_utilization_p90:.1%} > 90%"
             )
 
-        # Total hardware + compute stock must meet demand
+        # Total hardware + compute supply must meet P90 demand
         hw_service = 3600 * 0.90 * 0.90
         cp_service = 8 * 24 * 365 * 0.90 * 0.90
         for p in plan.plans:
@@ -142,4 +137,27 @@ class TestOptimizer:
             cp_supply = p.compute_stock * cp_service + p.external_compute_gpu_hours
             assert cp_supply + 1 >= cp_demand_p90[t], (
                 f"Y{p.year}: CP supply {cp_supply:.0f} < P90 demand {cp_demand_p90[t]}"
+            )
+
+    def test_two_stage_objective_decomposition(self):
+        """Verify two-stage optimization correctly separates cash cost from service objective."""
+        cfg = _LOW_RECRUITMENT_CFG
+        result = run_monte_carlo(cfg, "test", n_simulations=100, seed=42)
+        plan = optimize_capacity_plan(result.quantiles, cfg, "test")
+        assert plan.feasible
+
+        # Stage 1: Z_cost_star should be positive
+        assert plan.stage1_cost_star > 0, "Stage 1 cost star should be positive"
+
+        # Check per-year cash_cost decomposition
+        for p in plan.plans:
+            # cash_cost = hw_capex + cp_capex + ext_hw_cost + ext_cp_cost + fixed_cost
+            computed_cash = (p.hw_capex + p.cp_capex + p.ext_hw_cost
+                            + p.ext_cp_cost + p.fixed_cost)
+            assert abs(computed_cash - p.cash_cost) < 0.01, (
+                f"Y{p.year}: cash_cost mismatch {computed_cash} vs {p.cash_cost}"
+            )
+            # service_objective should be dimensionless (not in 万元)
+            assert not (p.service_objective > 1e6 and p.cash_cost < 1e6), (
+                f"Y{p.year}: service_objective {p.service_objective:.2f} looks like cost, not dimensionless"
             )

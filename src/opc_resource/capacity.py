@@ -106,3 +106,38 @@ def calculate_utilization(
         return 0.0
     rate = demand / total_capacity
     return min(rate, 2.0)
+
+
+def get_active_capacity(
+    config: dict,
+    mode: str | None = None,
+) -> dict:
+    """Get active capacity limits based on operation mode.
+
+    physical mode: active_capacity_desks=634, active_capacity_employees=745
+    robust  mode: active_capacity_desks=570, active_capacity_employees=670
+
+    Returns dict with active_capacity_desks, active_capacity_employees,
+    and the raw space capacity info for reference.
+    """
+    space_cap = calculate_space_capacity(config)
+    if mode is None:
+        mode = config.get("space", {}).get("operation_mode", "physical")
+
+    if mode == "robust":
+        active_capacity_desks = space_cap["operational_desks"]
+        active_capacity_employees = space_cap["robust_employees"]
+    else:
+        active_capacity_desks = space_cap["physical_desks"]
+        active_capacity_employees = space_cap["max_employees"]
+
+    return {
+        "active_capacity_desks": active_capacity_desks,
+        "active_capacity_employees": active_capacity_employees,
+        "mode": mode,
+        "physical_desks": space_cap["physical_desks"],
+        "max_employees": space_cap["max_employees"],
+        "operational_desks": space_cap["operational_desks"],
+        "robust_employees": space_cap["robust_employees"],
+        "sharing_ratio": space_cap["sharing_ratio"],
+    }

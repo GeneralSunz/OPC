@@ -12,9 +12,11 @@ def triangular_sample(
     low: float, mode: float, high: float,
     size: int | tuple = 1, rng: np.random.Generator | None = None
 ) -> np.ndarray:
-    """Sample from a triangular distribution."""
+    """Sample from a triangular distribution or return fixed value if all bounds equal."""
     if rng is None:
         rng = seeded_generator(42)
+    if low == high:
+        return np.full(int(size) if isinstance(size, int) else size, low)
     return rng.triangular(low, mode, high, size=int(size) if isinstance(size, int) else size)
 
 

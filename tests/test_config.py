@@ -17,6 +17,7 @@ SAMPLE_CONFIG = {
         "desk_sharing_ratio": 0.85, "max_desks": 634,
         "desk_physical_capacity": 634,
         "desk_operational_utilization_limit": 0.90,
+        "operation_mode": "physical",
     },
     "enterprise_states": {
         "S1": {"min_employees": 3, "max_employees": 8, "growth_mean": 0.05, "growth_std": 0.15},
@@ -62,6 +63,7 @@ SAMPLE_CONFIG = {
             "target_utilization": 0.70, "max_utilization": 0.90,
             "price_wan_per_set": 35, "log_normal_std": 0.25,
             "external_price_wan_per_hour": 0.00012,
+            "minimum_self_supply_ratio": 0.0,
         },
         "compute": {
             "base_gpu_hours_by_state": {"S1": 500, "S2": 1500, "S3": 4000, "S4": 10000, "S5": 20000},
@@ -83,6 +85,7 @@ SAMPLE_CONFIG = {
         "shortage_penalty_compute": 1000, "idle_penalty_hardware": 1,
         "idle_penalty_compute": 1, "purchase_fixed_cost_hardware": 5,
         "purchase_fixed_cost_compute": 10, "mode": "cost_plus_service",
+        "hardware_mode": "cost_only",
     },
     "soft_cost": {"annual_cost_per_person_wan": 0.12, "population_scope": "total_service"},
 }

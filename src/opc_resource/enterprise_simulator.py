@@ -212,8 +212,18 @@ def _compute_summary_and_demand(
     rejected: int,
     overflow_emp: int,
     overflow_firms: int,
+    active_capacity_employees: int | None = None,
+    active_capacity_desks: int | None = None,
+    n_free: int = 0,
 ) -> tuple[YearEnterpriseSummary, YearDemand]:
-    """Compute yearly summary and demand from enterprise list."""
+    """Compute yearly summary and demand from enterprise list.
+
+    Parameters
+    ----------
+    active_capacity_employees : if provided, N_onsite/N_overflow split based on this
+    active_capacity_desks : if provided, W_* gap computation uses this
+    n_free : unconstrained employee count (for N_potential_gap)
+    """
     states = [s for s in config["states_order"] if s not in ("EXIT", "GRADUATE")]
     res = config["resources"]
     soft_cost_rate = config["soft_cost"]["annual_cost_per_person_wan"]
@@ -259,12 +269,26 @@ def _compute_summary_and_demand(
         ).item()
         cp_hours += base_c * cp_mult * c_noise
 
-    # Population identity: total_service = actual population
-    # onsite = min(total_service, max_employees)
-    # overflow = max(0, total_service - max_employees)
-    total_service = emp_count
-    onsite = min(total_service, max_employees)
-    overflow_pop = max(0, total_service - max_employees)
+    # ── Four population types ──
+    # Use active_capacity_employees for onsite/overflow split (if provided)
+    cap_emp = active_capacity_employees if active_capacity_employees is not None else max_employees
+    cap_desk = active_capacity_desks if active_capacity_desks is not None else int(max_employees * desk_sharing)
+
+    n_service = emp_count  # Constrained simulation employee count
+    n_onsite = min(n_service, cap_emp)
+    n_overflow = max(0, n_service - cap_emp)
+    n_potential_gap = max(0, n_free - cap_emp)
+
+    w_service = desk_demand
+    w_onsite = math.ceil(n_onsite * desk_sharing)
+    w_free = math.ceil(n_free * desk_sharing) if n_free > 0 else 0
+    w_potential_gap = max(0, w_free - cap_desk)
+    w_operating_gap = max(0, w_service - cap_desk)
+
+    # Population identity (old fields for backward compat)
+    total_service = n_service
+    onsite = n_onsite
+    overflow_pop = n_overflow
 
     demand = YearDemand(
         year=year,
@@ -278,6 +302,17 @@ def _compute_summary_and_demand(
         total_service_employees=total_service,
         onsite_employees=onsite,
         overflow_employees_pop=overflow_pop,
+        # New four-population fields
+        n_free=n_free,
+        n_service=n_service,
+        n_onsite=n_onsite,
+        n_overflow=n_overflow,
+        n_potential_gap=n_potential_gap,
+        w_free=w_free,
+        w_service=w_service,
+        w_onsite=w_onsite,
+        w_potential_gap=w_potential_gap,
+        w_operating_gap=w_operating_gap,
     )
     return summary, demand
 
@@ -285,11 +320,12 @@ def _compute_summary_and_demand(
 def simulate_one_path_unconstrained(
     config: dict[str, Any],
     rng: np.random.Generator,
+    active_capacity: dict | None = None,
 ) -> tuple[list[YearEnterpriseSummary], list[YearDemand]]:
     """Run a single 10-year simulation path WITHOUT any space capacity constraints.
 
     No admission control, no rejection of new firms.
-    This produces the TRUE natural demand forecast.
+    This produces the TRUE natural demand forecast (N_free).
     """
     n_years = config["project"]["years"]
     space_cfg = config["space"]
@@ -297,6 +333,9 @@ def simulate_one_path_unconstrained(
     desk_sharing = space_cfg["desk_sharing_ratio"]
     max_desks = space_cfg["max_desks"]
     max_employees = int(max_desks / desk_sharing)
+
+    cap_emp = (active_capacity or {}).get("active_capacity_employees", max_employees)
+    cap_desk = (active_capacity or {}).get("active_capacity_desks", max_desks)
 
     trans_matrix = config["transition_matrix_baseline"].copy()
     recruitment = config["recruitment"]
@@ -342,6 +381,9 @@ def simulate_one_path_unconstrained(
             rejected=0,
             overflow_emp=0,
             overflow_firms=0,
+            active_capacity_employees=cap_emp,
+            active_capacity_desks=cap_desk,
+            n_free=total_employees(enterprises),
         )
         summaries.append(summary)
         demands.append(demand)
@@ -353,6 +395,7 @@ def simulate_one_path(
     config: dict[str, Any],
     scenario: str,
     rng: np.random.Generator,
+    active_capacity: dict | None = None,
 ) -> tuple[list[YearEnterpriseSummary], list[YearDemand]]:
     """Run a single 10-year simulation path with configurable capacity policy.
 
@@ -362,6 +405,10 @@ def simulate_one_path(
 
     NEVER applies min(total_employees, max_employees) or
     min(desk_demand, max_desks) — capacity gaps are recorded separately.
+
+    Parameters
+    ----------
+    active_capacity : dict from get_active_capacity(), used for N_onsite/N_overflow split
     """
     n_years = config["project"]["years"]
     space_cfg = config["space"]
@@ -370,6 +417,9 @@ def simulate_one_path(
     max_desks = space_cfg["max_desks"]
     desk_sharing = space_cfg["desk_sharing_ratio"]
     max_employees = int(max_desks / desk_sharing)
+
+    cap_emp = (active_capacity or {}).get("active_capacity_employees", max_employees)
+    cap_desk = (active_capacity or {}).get("active_capacity_desks", max_desks)
 
     capacity_policy = config.get("capacity_policy", {})
     policy_mode = capacity_policy.get("mode", "admission_control_only")
@@ -446,6 +496,8 @@ def simulate_one_path(
             rejected=rejected,
             overflow_emp=overflow_emp,
             overflow_firms=overflow_firms,
+            active_capacity_employees=cap_emp,
+            active_capacity_desks=cap_desk,
         )
         summaries.append(summary)
         demands.append(demand)

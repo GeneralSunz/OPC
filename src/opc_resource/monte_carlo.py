@@ -10,6 +10,7 @@ from typing import Any, Optional
 
 import numpy as np
 
+from .capacity import get_active_capacity
 from .enterprise_simulator import (
     simulate_one_path,
     simulate_one_path_unconstrained,
@@ -87,20 +88,31 @@ def run_monte_carlo(
     seed: int = 2026,
     pbar: Optional[ProgressBar] = None,
     run_unconstrained: bool = True,
+    operation_mode: str | None = None,
 ) -> SimulationResult:
     """Run Monte Carlo simulation with both unconstrained and constrained paths.
 
     Unconstrained path: no admission control — all firms are admitted,
-    producing the true natural demand forecast.
+    producing the true natural demand forecast (N_free).
 
     Constrained path: uses admission_control only policy from config,
     restricting new firms when space capacity is reached.
 
-    Population identity (total_service = onsite + overflow) is derived
-    from the unconstrained path by applying the space capacity limit post-hoc.
+    Population identity (N_service = N_onsite + N_overflow) is derived
+    by applying the active_capacity_employees limit to the constrained path.
+
+    Parameters
+    ----------
+    operation_mode : str or None
+        "physical" or "robust" — determines active capacity limits.
+        If None, uses config["space"]["operation_mode"].
     """
     n_years = config["project"]["years"]
     quantiles_of_interest = [0.10, 0.50, 0.90, 0.95]
+
+    # Get active capacity limits for the chosen mode
+    mode = operation_mode or config.get("space", {}).get("operation_mode", "physical")
+    active_cap = get_active_capacity(config, mode)
 
     all_summaries_c = []
     all_demands_c = []
@@ -120,12 +132,12 @@ def run_monte_carlo(
         rng_c = seeded_generator(base_seed + sim_idx)
 
         # ── Unconstrained path (natural demand, no admission control) ──
-        summaries_u, demands_u = simulate_one_path_unconstrained(config, rng_u)
+        summaries_u, demands_u = simulate_one_path_unconstrained(config, rng_u, active_capacity=active_cap)
         all_summaries_u.append(summaries_u)
         all_demands_u.append(demands_u)
 
         # ── Constrained path (admission control) ──
-        summaries_c, demands_c = simulate_one_path(config, scenario, rng_c)
+        summaries_c, demands_c = simulate_one_path(config, scenario, rng_c, active_capacity=active_cap)
         all_summaries_c.append(summaries_c)
         all_demands_c.append(demands_c)
 
@@ -140,13 +152,19 @@ def run_monte_carlo(
                 last_report = now
 
     # ── Extract arrays ──
-    identity_fields = ["total_service_employees", "onsite_employees",
-                       "overflow_employees_pop"]
+    # Old identity fields (backward compat) + new N_*/W_* from unconstrained
+    uc_fields = ["total_service_employees", "onsite_employees",
+                 "overflow_employees_pop", "n_free", "w_free",
+                 "n_potential_gap", "w_potential_gap"]
     arrays_u = _extract_arrays(
         all_summaries_u, all_demands_u, n_years,
-        extra_fields=identity_fields if run_unconstrained else None
+        extra_fields=uc_fields if run_unconstrained else None
     )
-    arrays_c = _extract_arrays(all_summaries_c, all_demands_c, n_years)
+    # New population/desk fields from constrained
+    c_fields = ["n_service", "n_onsite", "n_overflow",
+                "w_service", "w_onsite", "w_operating_gap"]
+    arrays_c = _extract_arrays(all_summaries_c, all_demands_c, n_years,
+                               extra_fields=c_fields)
 
     # ── Compute quantiles ──
     years = list(range(1, n_years + 1))
@@ -173,9 +191,17 @@ def run_monte_carlo(
                 arrays_c[metric], quantiles_of_interest, is_discrete=False
             )
 
-    # Population identity from unconstrained path
+    # Population identity from unconstrained path (old fields for backward compat)
     if run_unconstrained:
-        for metric in identity_fields:
+        for metric in ["total_service_employees", "onsite_employees",
+                       "overflow_employees_pop"]:
+            if metric in arrays_u:
+                quantiles[metric] = _compute_quantiles(
+                    arrays_u[metric], quantiles_of_interest, is_discrete=True
+                )
+
+        # New population metrics from unconstrained
+        for metric in ["n_free", "w_free", "n_potential_gap", "w_potential_gap"]:
             if metric in arrays_u:
                 quantiles[metric] = _compute_quantiles(
                     arrays_u[metric], quantiles_of_interest, is_discrete=True
@@ -190,6 +216,14 @@ def run_monte_carlo(
                 quantiles[key] = _compute_quantiles(
                     arrays_u[metric], quantiles_of_interest, is_discrete=is_disc
                 )
+
+    # New population metrics from constrained path
+    for metric in ["n_service", "n_onsite", "n_overflow",
+                   "w_service", "w_onsite", "w_operating_gap"]:
+        if metric in arrays_c:
+            quantiles[metric] = _compute_quantiles(
+                arrays_c[metric], quantiles_of_interest, is_discrete=True
+            )
 
     # ── State and sector count quantiles (discrete, from constrained) ──
     states = [s for s in config["states_order"] if s not in ("EXIT", "GRADUATE")]

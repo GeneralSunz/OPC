@@ -82,6 +82,11 @@ def validate_model_outputs(
     physical_desks = space_cfg.get("desk_physical_capacity", max_desks)
     operational_desks = int(physical_desks * operational_limit)
 
+    # Active capacity based on operation mode
+    from .capacity import get_active_capacity
+    op_mode = space_cfg.get("operation_mode", "physical")
+    active_cap = get_active_capacity(config, op_mode)
+
     opt = config["optimization"]
     max_util_hw = config["resources"]["hardware"].get("max_utilization", 0.90)
     cp_max_util = config["resources"]["compute"].get("max_utilization", 0.90)
@@ -261,29 +266,69 @@ def validate_model_outputs(
 def _add_population_identity_checks(
     records: list, quantile_result: Any, t: int, year: int
 ) -> None:
-    """Verify total_service_employees == onsite_employees + overflow_employees_pop."""
+    """Verify N_service ≈ N_onsite + N_overflow (new population identity)."""
     q = quantile_result.quantiles
-    if any(k not in q for k in ("total_service_employees", "onsite_employees",
-                                 "overflow_employees_pop")):
-        return
 
-    ts = q["total_service_employees"]["P50"][t]
-    onsite = q["onsite_employees"]["P50"][t]
-    overflow = q["overflow_employees_pop"]["P50"][t]
-    diff = abs(ts - (onsite + overflow))
-    if diff > EPS:
-        records.append(_record(
-            year=year, resource="空间", metric="人口恒等式P50",
-            actual=round(diff, 0), severity="Error",
-            reason=f"总服务({ts}) ≠ 园内({onsite}) + 外溢({overflow}), 差异{diff:.0f}",
-            suggested_action="检查容量约束和后处理逻辑",
-        ))
-    else:
-        records.append(_record(
-            year=year, resource="空间", metric="人口恒等式P50",
-            actual=round(diff, 0), upper_bound=0,
-            severity="Info", reason=f"总服务({ts})=园内({onsite})+外溢({overflow}), 恒等成立",
-        ))
+    # New identity: n_service = n_onsite + n_overflow
+    if all(k in q for k in ("n_service", "n_onsite", "n_overflow")):
+        ns = q["n_service"]["P50"][t]
+        no = q["n_onsite"]["P50"][t]
+        nv = q["n_overflow"]["P50"][t]
+        diff = abs(ns - (no + nv))
+        if diff > EPS:
+            records.append(_record(
+                year=year, resource="人口", metric="N恒等式P50(N_service=N_onsite+N_overflow)",
+                actual=round(diff, 0), severity="Error",
+                reason=f"N_service({ns}) ≠ N_onsite({no}) + N_overflow({nv}), 差异{diff:.0f}",
+                suggested_action="检查active_capacity_employees计算逻辑",
+            ))
+        else:
+            records.append(_record(
+                year=year, resource="人口", metric="N恒等式P50",
+                actual=round(diff, 0), upper_bound=0,
+                severity="Info", reason=f"N恒等成立: {ns}={no}+{nv}",
+            ))
+
+    # W_onsite capacity status rules
+    if "w_onsite" in q:
+        w_onsite_p50 = q["w_onsite"]["P50"][t]
+        if w_onsite_p50 > 634 + EPS:
+            records.append(_record(
+                year=year, resource="工位", metric="W_onsite P50",
+                actual=round(w_onsite_p50, 0), upper_bound=634,
+                severity="Error",
+                reason=f"园内工位需求(W_onsite={w_onsite_p50:.0f})超过物理上限634",
+                suggested_action="必须扩大空间或降低招商目标",
+            ))
+        elif w_onsite_p50 > 570 + EPS:
+            records.append(_record(
+                year=year, resource="工位", metric="W_onsite P50",
+                actual=round(w_onsite_p50, 0), upper_bound=570,
+                severity="Warning",
+                reason=f"园内工位需求(W_onsite={w_onsite_p50:.0f})超过稳健运营上限570",
+                suggested_action="建议监控并准备扩容",
+            ))
+        else:
+            records.append(_record(
+                year=year, resource="工位", metric="W_onsite P50",
+                actual=round(w_onsite_p50, 0), upper_bound=570,
+                severity="Info", reason=f"园内工位需求(W_onsite={w_onsite_p50:.0f})在稳健运营范围内",
+            ))
+
+    # Old identity check (backward compat)
+    if all(k in q for k in ("total_service_employees", "onsite_employees",
+                             "overflow_employees_pop")):
+        ts = q["total_service_employees"]["P50"][t]
+        onsite = q["onsite_employees"]["P50"][t]
+        overflow = q["overflow_employees_pop"]["P50"][t]
+        diff = abs(ts - (onsite + overflow))
+        if diff > EPS:
+            records.append(_record(
+                year=year, resource="空间(旧)", metric="人口恒等式P50(旧)",
+                actual=round(diff, 0), severity="Info",
+                reason=f"总服务({ts}) ≠ 园内({onsite}) + 外溢({overflow}), 差异{diff:.0f}",
+                suggested_action="(旧字段向后兼容)",
+            ))
 
 
 def _add_equiv_node_checks(

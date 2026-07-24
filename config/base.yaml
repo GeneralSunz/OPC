@@ -14,6 +14,8 @@ space:
   # Physical capacity limits vs operational targets
   desk_physical_capacity: 634
   desk_operational_utilization_limit: 0.90
+  # Operation mode: "physical" (634 desks / 745 employees) or "robust" (570 desks / 670 employees)
+  operation_mode: "physical"
   # Robust employee capacity: max N such that ceil(sharing_ratio * N) <= operational_capacity
   # Computed automatically at runtime
 
@@ -137,6 +139,9 @@ resources:
     price_wan_per_set: 35
     external_price_wan_per_hour: 0.00012
     log_normal_std: 0.25
+    # Hardware self-build strategy: 0.0 = cost_only (free competition with external)
+    # >0 = core_selfbuilt: hardware_stock × avail × max_util >= ratio × hw_demand_P90[t]
+    minimum_self_supply_ratio: 0.0
   compute:
     base_gpu_hours_by_state:
       S1: 500
@@ -175,6 +180,8 @@ optimization:
   # cost_only       — minimize (equipment CAPEX + external HW cost + external CP cost)
   # cost_plus_service — adds utilization deviation penalty + strategic self-build incentive
   mode: "cost_plus_service"
+  # Hardware self-build strategy: "cost_only" (free competition) or "core_selfbuilt" (strategic)
+  hardware_mode: "cost_only"
 
 # Procurement timing configuration
 procurement:

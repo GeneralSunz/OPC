@@ -340,6 +340,9 @@ def generate_excel_report(
             ["人均年软性成本", soft_cost_rate, "万元/人"],
             ["软性成本口径", soft_cost_scope, ""],
             ["采购允许年份", config.get("procurement", {}).get("allowed_years", []), ""],
+            ["操作模式(工位)", space_cfg.get("operation_mode", "physical"), "physical=634/745 robust=570/670"],
+            ["硬件自建策略", config.get("optimization", {}).get("hardware_mode", "cost_only"), "cost_only或core_selfbuilt"],
+            ["硬件最小自供比例", config["resources"]["hardware"].get("minimum_self_supply_ratio", 0.0), "仅core_selfbuilt模式生效"],
             ["优化模式", config.get("optimization", {}).get("mode", "cost_plus_service"), ""],
             ["梯队维持政策", "启用" if config.get("pipeline_policy", {}).get("enabled", False) else "禁用", ""],
         ]
@@ -409,7 +412,44 @@ def generate_excel_report(
         df_c = pd.DataFrame(constrained_data)
         df_c.to_excel(writer, sheet_name="容量受限运营", index=False)
 
-        # ── Sheet 5: 容量缺口 (unconstrained - physical capacity) ──
+        # ── Sheet 4b: 四类人口分解 (NEW) ──
+        pop_keys = [("n_free", "N_free(无约束)"),
+                     ("n_service", "N_service(服务人数)"),
+                     ("n_onsite", "N_onsite(园内)"),
+                     ("n_overflow", "N_overflow(外溢)"),
+                     ("n_potential_gap", "N_potential_gap(潜在缺口)")]
+        if any(k in result.quantiles for k, _ in pop_keys):
+            pop_data = {"年份": years}
+            for key, label in pop_keys:
+                if key in result.quantiles:
+                    for q in ["P50", "P90"]:
+                        pop_data[f"{label}_{q}"] = [int(v) for v in result.quantiles[key][q]]
+            # Verify identity
+            if all(k in result.quantiles for k in ["n_service", "n_onsite", "n_overflow"]):
+                ns = result.quantiles["n_service"]["P50"]
+                no = result.quantiles["n_onsite"]["P50"]
+                nv = result.quantiles["n_overflow"]["P50"]
+                pop_data["恒等式验算"] = [
+                    "✓" if abs(ns[i] - (no[i] + nv[i])) < 1 else "✗"
+                    for i in range(n_years)
+                ]
+            pd.DataFrame(pop_data).to_excel(writer, sheet_name="四类人口分解", index=False)
+
+        # ── Sheet 4c: 工位需求分解 (NEW) ──
+        desk_keys = [("w_free", "W_free(无约束)"),
+                      ("w_service", "W_service(服务总量)"),
+                      ("w_onsite", "W_onsite(园内)"),
+                      ("w_potential_gap", "W_potential_gap(潜在缺口)"),
+                      ("w_operating_gap", "W_operating_gap(运营缺口)")]
+        if any(k in result.quantiles for k, _ in desk_keys):
+            w_data = {"年份": years}
+            w_data["物理工位数上限"] = physical_desks
+            w_data["运营工位数上限"] = operational_desks
+            for key, label in desk_keys:
+                if key in result.quantiles:
+                    for q in ["P50", "P90"]:
+                        w_data[f"{label}_{q}"] = [int(v) for v in result.quantiles[key][q]]
+            pd.DataFrame(w_data).to_excel(writer, sheet_name="工位需求分解", index=False)
         gap_data = {"年份": years}
         gap_data["物理容量(人)"] = max_employees
         if "unconstrained_employees" in result.quantiles:
@@ -692,7 +732,7 @@ def generate_excel_report(
                             "原因": "所有校验通过", "建议": ""})
         pd.DataFrame(val_rows).to_excel(writer, sheet_name="模型校验", index=False)
 
-        # ── Sheet 20: 目标分解 (NEW) ──
+        # ── Sheet 20: 目标分解 (两阶段优化) ──
         if plan_result.feasible:
             obj_rows = []
             for p in plan_result.plans:
@@ -702,13 +742,32 @@ def generate_excel_report(
                     "算力CAPEX(万元)": round(p.cp_capex, 2),
                     "外购硬件成本(万元)": round(p.ext_hw_cost, 6),
                     "外购算力成本(万元)": round(p.ext_cp_cost, 6),
-                    "闲置惩罚(万元)": round(p.idle_penalty, 2),
-                    "短缺惩罚(万元)": round(p.shortage_penalty, 2),
                     "固定成本(万元)": round(p.fixed_cost, 2),
-                    "年度目标值(万元)": round(p.total_objective, 2),
+                    "现金成本合计(万元)": round(p.cash_cost, 2),
+                    "硬件利用率偏差": round(p.hw_util_deviation, 4),
+                    "算力利用率偏差": round(p.cp_util_deviation, 4),
+                    "服务质量目标(无量纲)": round(p.service_objective, 4),
                 })
             if obj_rows:
-                pd.DataFrame(obj_rows).to_excel(writer, sheet_name="目标分解", index=False)
+                df_obj = pd.DataFrame(obj_rows)
+                df_obj.to_excel(writer, sheet_name="目标分解", index=False)
+
+            # Add summary info sheet
+            summary_rows = [
+                ["两阶段优化摘要", "", ""],
+                ["", "", ""],
+                ["第一阶段目标值 Z*_cost (万元)", round(plan_result.stage1_cost_star, 2),
+                 "min 现金成本 = CAPEX + 外购 + 固定成本"],
+                ["第二阶段成本上限 (万元)", round(plan_result.stage1_cost_star * 1.05, 2),
+                 "1.05 × Z*"],
+                ["第二阶段服务质量目标", round(plan_result.stage2_service_objective, 4),
+                 "min Σ|利用率-目标利用率| (无量纲)"],
+                ["硬件采购策略", plan_result.hardware_mode, ""],
+                ["总投资 (万元)", round(plan_result.total_capex_wan, 2), ""],
+            ]
+            pd.DataFrame(summary_rows[1:], columns=summary_rows[0]).to_excel(
+                writer, sheet_name="两阶段优化摘要", index=False
+            )
 
     return output_path
 
@@ -809,4 +868,104 @@ def generate_json_report(
         }
     with open(output_path, "w", encoding="utf-8") as f:
         json.dump(data, f, ensure_ascii=False, indent=2)
+    return output_path
+
+
+def generate_stress_test_report(
+    stress_result: dict,
+    output_path: str,
+) -> str:
+    """Generate Excel report for stress test results with impact decomposition."""
+    results = stress_result.get("results", {})
+    if not results:
+        return output_path
+
+    with pd.ExcelWriter(output_path, engine="openpyxl") as writer:
+        all_rows = []
+        for key, sdata in results.items():
+            desc = sdata.get("description", key)
+            years = sdata.get("years", [])
+            for yr_idx, yr in enumerate(years):
+                row = {
+                    "情景": desc,
+                    "年份": yr,
+                }
+                for impact_type in ["gross_impact", "crowding_out", "net_impact"]:
+                    if impact_type in sdata:
+                        for q in ["P50", "P90"]:
+                            vals = sdata[impact_type].get(q, [])
+                            val = vals[yr_idx] if yr_idx < len(vals) else 0
+                            row[f"{impact_type}_{q}"] = round(val, 1)
+                all_rows.append(row)
+
+        if all_rows:
+            pd.DataFrame(all_rows).to_excel(writer, sheet_name="压力测试影响分解", index=False)
+
+        # Per-scenario detail sheets
+        for key, sdata in results.items():
+            desc = sdata.get("description", key)
+            years = sdata.get("years", [])
+            # Build detail table
+            detail = {"年份": years}
+            for field, label in [
+                ("employees_stress", "压力人数"),
+                ("employees_baseline", "基准人数"),
+                ("desk_demand_stress", "压力工位需求"),
+                ("desk_demand_baseline", "基准工位需求"),
+                ("rejected_stress", "压力被拒企业"),
+                ("rejected_baseline", "基准被拒企业"),
+                ("overflow_stress", "压力溢出人数"),
+                ("overflow_baseline", "基准溢出人数"),
+            ]:
+                if field in sdata:
+                    for q in ["P50", "P90"]:
+                        vals = sdata[field].get(q, [])
+                        detail[f"{label}_{q}"] = [int(v) for v in vals]
+            # Impact decomposition
+            for impact_type, ilabel in [
+                ("gross_impact", "毛冲击(Δ人数)"),
+                ("crowding_out", "挤出效应(Δ人数)"),
+                ("net_impact", "净冲击(Δ人数)"),
+            ]:
+                if impact_type in sdata:
+                    for q in ["P50", "P90"]:
+                        vals = sdata[impact_type].get(q, [])
+                        detail[f"{ilabel}_{q}"] = [round(v, 1) for v in vals]
+
+            sheet_name = f"详情_{key}"[:31]  # Excel sheet name limit
+            pd.DataFrame(detail).to_excel(writer, sheet_name=sheet_name, index=False)
+
+    return output_path
+
+
+def generate_robustness_report(
+    robustness_results: dict,
+    output_path: str,
+) -> str:
+    """Generate Excel report for robustness test results.
+
+    robustness_results structure:
+      {group_name: {subgroup: {metric: {P50: [...], P90: [...]}}}}
+    """
+    if not robustness_results:
+        return output_path
+
+    with pd.ExcelWriter(output_path, engine="openpyxl") as writer:
+        for group_name, subgroups in robustness_results.items():
+            rows = []
+            for sub_name, sub_data in subgroups.items():
+                years = sub_data.get("years", [])
+                row = {"情景组": group_name, "子情景": sub_name}
+                for metric in ["employees", "desk_demand", "hardware_hours", "compute_gpu_hours"]:
+                    if metric in sub_data:
+                        for q in ["P50", "P90"]:
+                            vals = sub_data[metric].get(q, [])
+                            val = vals[-1] if vals else 0  # Year 10
+                            row[f"{metric}_Y10_{q}"] = round(val, 0)
+                rows.append(row)
+            if rows:
+                pd.DataFrame(rows).to_excel(
+                    writer, sheet_name=f"稳健性_{group_name}"[:31], index=False
+                )
+
     return output_path

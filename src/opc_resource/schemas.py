@@ -43,16 +43,35 @@ class YearDemand:
     hardware_hours: float
     compute_gpu_hours: float
     soft_cost_wan: float = 0.0
-    # Unconstrained (natural) demand fields
+    # Unconstrained (natural) demand fields (kept for backward compat)
     unconstrained_employees: int = 0
     unconstrained_desk_demand: int = 0
-    # Population identity fields
-    # total_service_employees = natural population from simulation
-    # onsite_employees = min(total_service, max_employees)
-    # overflow_employees = max(0, total_service - max_employees)
+    # Deprecated identity fields (kept for backward compat)
     total_service_employees: int = 0
     onsite_employees: int = 0
     overflow_employees_pop: int = 0
+    # ── Four population types (NEW) ──
+    # N_free: unconstrained total (no admission control)
+    # N_service: service population (with admission control)
+    # N_onsite: min(N_service, active_capacity_employees)
+    # N_overflow: max(0, N_service - active_capacity_employees)
+    # N_potential_gap: max(0, N_free - active_capacity_employees)
+    n_free: int = 0
+    n_service: int = 0
+    n_onsite: int = 0
+    n_overflow: int = 0
+    n_potential_gap: int = 0
+    # ── Desk demand decomposition (NEW) ──
+    # W_free = ceil(desk_ratio * N_free)
+    # W_service = ceil(desk_ratio * N_service)
+    # W_onsite = ceil(desk_ratio * N_onsite)
+    # W_potential_gap = max(0, W_free - active_capacity_desks)
+    # W_operating_gap = max(0, W_service - active_capacity_desks)
+    w_free: int = 0
+    w_service: int = 0
+    w_onsite: int = 0
+    w_potential_gap: int = 0
+    w_operating_gap: int = 0
 
 
 @dataclass
@@ -71,7 +90,7 @@ class YearCapacityPlan:
     compute_utilization_p90: float = 0.0
     annual_capex_wan: float = 0.0
     compute_service_level: float = 1.0  # P90 demand satisfaction rate
-    # Objective decomposition fields
+    # Objective decomposition fields (万元)
     hw_capex: float = 0.0
     cp_capex: float = 0.0
     ext_hw_cost: float = 0.0
@@ -80,6 +99,11 @@ class YearCapacityPlan:
     shortage_penalty: float = 0.0
     fixed_cost: float = 0.0
     total_objective: float = 0.0
+    # Two-stage optimization fields (NEW)
+    cash_cost: float = 0.0  # Stage 1: CAPEX + external + fixed (万元)
+    service_objective: float = 0.0  # Stage 2: dimensionless utilization deviation
+    hw_util_deviation: float = 0.0  # |hw_util_P50 - hw_target_util|
+    cp_util_deviation: float = 0.0  # |cp_util_P50 - cp_target_util|
 
 
 @dataclass
@@ -113,6 +137,10 @@ class CapacityPlanResult:
     # All-build vs hybrid comparison
     all_build_total_capex: Optional[float] = None
     hybrid_total_capex: Optional[float] = None
+    # Two-stage optimization (NEW)
+    stage1_cost_star: float = 0.0  # Z_cost_star from stage 1
+    stage2_service_objective: float = 0.0  # Dimensionless service objective from stage 2
+    hardware_mode: str = "cost_only"  # "cost_only" or "core_selfbuilt"
 
 
 @dataclass

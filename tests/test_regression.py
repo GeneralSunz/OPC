@@ -308,3 +308,125 @@ class TestSpaceCapacity:
         assert cap["operational_desks"] <= cap["physical_desks"], (
             f"Operational desks {cap['operational_desks']} > physical {cap['physical_desks']}"
         )
+
+
+class TestFourPopulationTypes:
+    """New: Four population types identity and desk decomposition."""
+
+    def test_population_identity_n_service_equals_n_onsite_plus_n_overflow(self):
+        from opc_resource.monte_carlo import run_monte_carlo
+        result = run_monte_carlo(SAMPLE_CONFIG, "test", n_simulations=50, seed=42)
+        for t in range(len(result.years)):
+            ns = result.quantiles["n_service"]["P50"][t]
+            no_site = result.quantiles["n_onsite"]["P50"][t]
+            no_flow = result.quantiles["n_overflow"]["P50"][t]
+            assert abs(ns - (no_site + no_flow)) < 0.1, (
+                f"Y{t+1}: N_service={ns:.1f} != N_onsite={no_site:.1f} + N_overflow={no_flow:.1f}"
+            )
+
+    def test_n_free_greater_than_n_service(self):
+        from opc_resource.monte_carlo import run_monte_carlo
+        result = run_monte_carlo(SAMPLE_CONFIG, "test", n_simulations=50, seed=42)
+        for t in range(len(result.years)):
+            nf = result.quantiles["n_free"]["P50"][t]
+            ns = result.quantiles["n_service"]["P50"][t]
+            assert nf >= ns, f"Y{t+1}: N_free={nf:.1f} < N_service={ns:.1f}"
+
+    def test_n_onsite_not_exceed_active_capacity(self):
+        """Physical mode: N_onsite should not exceed active_capacity (745)."""
+        from opc_resource.monte_carlo import run_monte_carlo
+        result = run_monte_carlo(SAMPLE_CONFIG, "test", n_simulations=50, seed=42)
+        for t in range(len(result.years)):
+            no = result.quantiles["n_onsite"]["P90"][t]
+            assert no <= 745 + 1, f"Y{t+1}: N_onsite={no:.1f} > 745"
+
+    def test_robust_mode_n_onsite_limited(self):
+        """Robust mode: N_onsite should not exceed 670."""
+        from opc_resource.monte_carlo import run_monte_carlo
+        cfg_robust = dict(SAMPLE_CONFIG)
+        cfg_robust["space"] = dict(SAMPLE_CONFIG["space"])
+        cfg_robust["space"]["operation_mode"] = "robust"
+        result = run_monte_carlo(cfg_robust, "test", n_simulations=50, seed=42)
+        for t in range(len(result.years)):
+            no = result.quantiles["n_onsite"]["P90"][t]
+            assert no <= 670 + 1, f"Y{t+1} robust: N_onsite={no:.1f} > 670"
+
+
+class TestWOnsiteThresholds:
+    """W_onsite capacity thresholds: <=570 Pass, 570-634 Warning, >634 Error."""
+
+    def test_w_onsite_available_in_quantiles(self):
+        from opc_resource.monte_carlo import run_monte_carlo
+        result = run_monte_carlo(SAMPLE_CONFIG, "test", n_simulations=50, seed=42)
+        assert "w_onsite" in result.quantiles, "Missing w_onsite in quantiles"
+        assert "w_service" in result.quantiles, "Missing w_service in quantiles"
+        assert "w_free" in result.quantiles, "Missing w_free in quantiles"
+        assert "w_potential_gap" in result.quantiles, "Missing w_potential_gap in quantiles"
+        assert "w_operating_gap" in result.quantiles, "Missing w_operating_gap in quantiles"
+
+    def test_w_onsite_early_years_within_error_threshold(self):
+        """Early years W_onsite P50 should stay below error threshold (≤634)."""
+        from opc_resource.monte_carlo import run_monte_carlo
+        result = run_monte_carlo(SAMPLE_CONFIG, "test", n_simulations=50, seed=42)
+        for t in range(3):  # first 3 years
+            wo = result.quantiles["w_onsite"]["P50"][t]
+            assert wo <= 634 + 1, f"Y{t+1}: W_onsite P50={wo:.1f} > 634"
+
+    def test_w_service_always_ge_w_onsite(self):
+        from opc_resource.monte_carlo import run_monte_carlo
+        result = run_monte_carlo(SAMPLE_CONFIG, "test", n_simulations=50, seed=42)
+        for t in range(len(result.years)):
+            ws = result.quantiles["w_service"]["P50"][t]
+            wo = result.quantiles["w_onsite"]["P50"][t]
+            assert ws >= wo - 0.1, f"Y{t+1}: W_service={ws:.1f} < W_onsite={wo:.1f}"
+
+
+class TestEquivalentNodes:
+    """Equivalent node calculation: no double discount."""
+
+    def test_equiv_nodes_no_double_discount(self):
+        """Demand_P90 / (avail × max_util) — no discount inside demand."""
+        from opc_resource.optimizer import build_equivalent_nodes
+        demand = [5000, 6000, 7000, 8000, 9000, 10000, 11000, 12000, 13000, 14000]
+        avail = 3600
+        max_util = 0.90
+        nodes = build_equivalent_nodes(demand, avail, max_util)
+        expected = [d / (avail * max_util) for d in demand]
+        for n, e in zip(nodes, expected):
+            assert abs(n - e) < 1e-6, f"equiv_nodes mismatch: {n} vs {e}"
+
+    def test_equiv_nodes_not_integer_when_continuous(self):
+        """Equivalent nodes should be fractional for realistic demand."""
+        from opc_resource.optimizer import build_equivalent_nodes
+        demand = [5000, 6000, 7000, 8000, 9000, 10000, 11000, 12000, 13000, 14000]
+        avail = 3600
+        max_util = 0.90
+        nodes = build_equivalent_nodes(demand, avail, max_util)
+        assert abs(nodes[0] - int(nodes[0])) > 1e-6, "First node should not be integer"
+        assert abs(nodes[-1] - int(nodes[-1])) > 1e-6, "Last node should not be integer"
+
+
+class TestCapacityModes:
+    """Two capacity modes: physical and robust."""
+
+    def test_get_active_capacity_physical(self):
+        from opc_resource.capacity import get_active_capacity
+        cap = get_active_capacity(SAMPLE_CONFIG, "physical")
+        assert cap["active_capacity_desks"] == 634, f"Physical desks: {cap['active_capacity_desks']}"
+        assert cap["active_capacity_employees"] == 745, f"Physical employees: {cap['active_capacity_employees']}"
+
+    def test_get_active_capacity_robust(self):
+        from opc_resource.capacity import get_active_capacity
+        cfg_robust = dict(SAMPLE_CONFIG)
+        cfg_robust["space"] = dict(SAMPLE_CONFIG["space"])
+        cfg_robust["space"]["operation_mode"] = "robust"
+        cap = get_active_capacity(cfg_robust, "robust")
+        assert cap["active_capacity_desks"] == 570, f"Robust desks: {cap['active_capacity_desks']}"
+        assert cap["active_capacity_employees"] == 670, f"Robust employees: {cap['active_capacity_employees']}"
+
+    def test_robust_capacity_less_than_physical(self):
+        from opc_resource.capacity import get_active_capacity
+        phys = get_active_capacity(SAMPLE_CONFIG, "physical")
+        robust = get_active_capacity(SAMPLE_CONFIG, "robust")
+        assert robust["active_capacity_desks"] < phys["active_capacity_desks"]
+        assert robust["active_capacity_employees"] < phys["active_capacity_employees"]
